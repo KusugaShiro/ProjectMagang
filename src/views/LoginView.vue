@@ -34,12 +34,6 @@ async function handleLogin() {
     isLoading.value = false
   }
 }
-
-function isiAkunBawaan() {
-  username.value = 'pengawas'
-  password.value = 'password'
-  errorMessage.value = ''
-}
 </script>
 
 <template>
@@ -145,18 +139,6 @@ function isiAkunBawaan() {
             <span>{{ isLoading ? 'Memproses...' : 'Masuk' }}</span>
           </button>
         </form>
-
-        <!-- Bantuan Akun Pengawas -->
-        <div class="pt-3 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-600 font-bold">
-          <span>Akun pengawas: <span class="font-mono text-black font-black">pengawas</span></span>
-          <button
-            type="button"
-            @click="isiAkunBawaan"
-            class="text-slate-800 hover:underline font-black cursor-pointer"
-          >
-            Isi otomatis
-          </button>
-        </div>
       </div>
     </div>
 

@@ -80,10 +80,72 @@ const errorMessage = ref('')
 const successMessage = ref('')
 const triwulanMeta = ref(null)
 
-// Penandatangan resmi dari data wilayah_pengawasan (REST API /master/wilayah)
+// Penandatangan resmi dari data wilayah_pengawasan (dapat disesuaikan di tampilan form K10)
+const SIGNATORY_STORAGE_KEY = 'rekap_penandatangan_balai_v1'
+const signatureForm = reactive({
+  nama_kepala_balai: '',
+  nip_kepala_balai: '',
+  nama_pembuat_laporan: '',
+  nip_pembuat_laporan: '',
+})
+
 const activeWilayahInfo = computed(() => {
   if (!activeLaporan.value) return null
   return daftarWilayah.value.find(w => w.id_wilayah === activeLaporan.value.id_wilayah) || activeLaporan.value.wilayah
+})
+
+function bacaPenandatanganTersimpan() {
+  try {
+    const raw = localStorage.getItem(SIGNATORY_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function muatPenandatanganAktif(wilObj) {
+  const base = wilObj || {}
+  const savedMap = bacaPenandatanganTersimpan()
+  const override = base.id_wilayah ? savedMap[String(base.id_wilayah)] : null
+  signatureForm.nama_kepala_balai = override?.nama_kepala_balai ?? (base.nama_kepala_balai || '')
+  signatureForm.nip_kepala_balai = override?.nip_kepala_balai ?? (base.nip_kepala_balai || '')
+  signatureForm.nama_pembuat_laporan = override?.nama_pembuat_laporan ?? (base.nama_pembuat_laporan || '')
+  signatureForm.nip_pembuat_laporan = override?.nip_pembuat_laporan ?? (base.nip_pembuat_laporan || '')
+}
+
+function simpanPenandatanganAktif(idWilayah) {
+  if (!idWilayah) return
+  try {
+    const savedMap = bacaPenandatanganTersimpan()
+    savedMap[String(idWilayah)] = {
+      nama_kepala_balai: signatureForm.nama_kepala_balai.trim(),
+      nip_kepala_balai: signatureForm.nip_kepala_balai.trim(),
+      nama_pembuat_laporan: signatureForm.nama_pembuat_laporan.trim(),
+      nip_pembuat_laporan: signatureForm.nip_pembuat_laporan.trim(),
+    }
+    localStorage.setItem(SIGNATORY_STORAGE_KEY, JSON.stringify(savedMap))
+  } catch {
+    // Abaikan jika penyimpanan browser tidak tersedia
+  }
+}
+
+function kembalikanPenandatanganBawaan() {
+  if (!activeWilayahInfo.value || isReadOnly.value) return
+  signatureForm.nama_kepala_balai = activeWilayahInfo.value.nama_kepala_balai || ''
+  signatureForm.nip_kepala_balai = activeWilayahInfo.value.nip_kepala_balai || ''
+  signatureForm.nama_pembuat_laporan = activeWilayahInfo.value.nama_pembuat_laporan || ''
+  signatureForm.nip_pembuat_laporan = activeWilayahInfo.value.nip_pembuat_laporan || ''
+}
+
+const hasCustomSignatory = computed(() => {
+  if (!props.config.signatureConfig || !activeWilayahInfo.value) return false
+  return (
+    signatureForm.nama_kepala_balai !== (activeWilayahInfo.value.nama_kepala_balai || '') ||
+    signatureForm.nip_kepala_balai !== (activeWilayahInfo.value.nip_kepala_balai || '') ||
+    signatureForm.nama_pembuat_laporan !== (activeWilayahInfo.value.nama_pembuat_laporan || '') ||
+    signatureForm.nip_pembuat_laporan !== (activeWilayahInfo.value.nip_pembuat_laporan || '')
+  )
 })
 
 // Tanggal laporan (kolom `tanggal_laporan` di `laporan_bulanan`)
@@ -123,6 +185,14 @@ function serializeFormState() {
   return JSON.stringify({
     rows: normalizedRows,
     tanggalLaporan: activeLaporan.value?.jenis_periode === 'bulanan' ? (tanggalLaporan.value || '') : '',
+    signature: props.config.signatureConfig
+      ? {
+          nama_kepala_balai: signatureForm.nama_kepala_balai,
+          nip_kepala_balai: signatureForm.nip_kepala_balai,
+          nama_pembuat_laporan: signatureForm.nama_pembuat_laporan,
+          nip_pembuat_laporan: signatureForm.nip_pembuat_laporan,
+        }
+      : null,
   })
 }
 
@@ -163,6 +233,13 @@ const hasLongDescLabel = computed(() => {
 
 const hasLongDescText = computed(() => {
   return descriptionItems.value.some(d => String(d.text || '').length > 70)
+})
+
+const genericColumnNumbers = computed(() => {
+  const numericCount = props.config.numericFields?.length || 0
+  const hasTrailingCol = Boolean(props.config.textField || props.config.staticCell)
+  const total = 2 + numericCount + (hasTrailingCol ? 1 : 0)
+  return Array.from({ length: total }, (_, idx) => idx + 1)
 })
 
 function getRowId(row) {
@@ -329,6 +406,9 @@ async function bukaFormIsian(force = false) {
         status_laporan: 'rekap',
         wilayah: wilObj,
       }
+      if (props.config.signatureConfig) {
+        muatPenandatanganAktif(wilObj)
+      }
 
       isFormOpen.value = true
       markFormSaved()
@@ -399,6 +479,10 @@ async function bukaFormIsian(force = false) {
       : defaultEndOfMonthDate(doc.tahun, doc.bulan)
     applyRowsData(nextRows)
     activeLaporan.value = { ...doc, jenis_periode: 'bulanan' }
+    if (props.config.signatureConfig) {
+      const wilObj = daftarWilayah.value.find(w => w.id_wilayah === doc.id_wilayah) || doc.wilayah
+      muatPenandatanganAktif(wilObj)
+    }
 
     isFormOpen.value = true
     markFormSaved()
@@ -656,6 +740,9 @@ async function simpan() {
     if (tanggalLaporan.value !== (activeLaporan.value.tanggal_laporan ? String(activeLaporan.value.tanggal_laporan).slice(0, 10) : '')) {
       await apiUpdateLaporan(activeLaporan.value.id_laporan, { tanggal_laporan: tanggalLaporan.value || null })
       activeLaporan.value.tanggal_laporan = tanggalLaporan.value || null
+    }
+    if (props.config.signatureConfig) {
+      simpanPenandatanganAktif(activeLaporan.value.id_wilayah)
     }
     markFormSaved()
     successMessage.value = 'Laporan tersimpan.'
@@ -1021,7 +1108,7 @@ onUnmounted(() => {
             id="form-filter-tahun"
             v-model.number="filter.tahun"
             type="number"
-            min="2026"
+            min="2000"
             max="2100"
             class="w-full bg-white border-2 border-slate-300 text-black rounded-lg px-3 py-2 text-sm focus:border-slate-700 font-mono font-black"
           />
@@ -1427,6 +1514,21 @@ onUnmounted(() => {
               <th class="p-1.5 font-black text-center border-r border-slate-700 w-20 min-w-[75px] text-slate-100">SP</th>
               <th class="p-1.5 font-black text-center border-r border-slate-700 w-24 min-w-[95px] text-slate-100">Lemb. Bipartit</th>
             </tr>
+
+            <!-- Baris Nomor Kolom 1 s.d. 17 -->
+            <tr class="bg-slate-950 text-slate-200 border-b-2 border-slate-700">
+              <th
+                v-for="colNum in (2 + config.numericFields.length)"
+                :key="`k2-colnum-${colNum}`"
+                :class="[
+                  'py-1 px-1.5 font-mono font-black text-[11px] text-center border-r border-slate-700 last:border-r-0 bg-slate-950 text-slate-200',
+                  colNum === 1 ? 'sticky left-0 z-20 w-12 min-w-[48px]' :
+                  colNum === 2 ? 'sticky left-12 z-20 w-24 min-w-[90px]' : ''
+                ]"
+              >
+                {{ colNum }}
+              </th>
+            </tr>
           </thead>
 
           <tbody class="divide-y divide-slate-300 text-black">
@@ -1520,6 +1622,21 @@ onUnmounted(() => {
                 class="p-2.5 font-black text-center border-r border-slate-700 bg-slate-900 text-white w-48 min-w-[180px]"
               >
                 Ket.
+              </th>
+            </tr>
+
+            <!-- Baris Nomor Kolom 1 s.d. 15 -->
+            <tr class="bg-slate-950 text-slate-200 border-b-2 border-slate-700">
+              <th
+                v-for="colNum in (2 + config.numericFields.length + 1)"
+                :key="`k3-colnum-${colNum}`"
+                :class="[
+                  'py-1 px-1.5 font-mono font-black text-[11px] text-center border-r border-slate-700 last:border-r-0 bg-slate-950 text-slate-200',
+                  colNum === 1 ? 'sticky left-0 z-20 w-12 min-w-[48px]' :
+                  colNum === 2 ? 'sticky left-12 z-20 w-24 min-w-[90px]' : ''
+                ]"
+              >
+                {{ colNum }}
               </th>
             </tr>
           </thead>
@@ -1629,6 +1746,21 @@ onUnmounted(() => {
                 {{ cell.label }}
               </th>
             </tr>
+
+            <!-- Baris Nomor Kolom 1 s.d. N -->
+            <tr class="bg-slate-950 text-slate-200 border-b-2 border-slate-700">
+              <th
+                v-for="colNum in genericColumnNumbers"
+                :key="`colnum-${config.kode}-${colNum}`"
+                :class="[
+                  'py-1 px-1.5 font-mono font-black text-[11px] text-center border-r border-slate-700 last:border-r-0 bg-slate-950 text-slate-200',
+                  colNum === 1 ? 'sticky left-0 z-20 w-12 min-w-[48px]' :
+                  colNum === 2 ? 'sticky left-12 z-20' : ''
+                ]"
+              >
+                {{ colNum }}
+              </th>
+            </tr>
           </thead>
 
           <tbody class="divide-y divide-slate-300 text-black">
@@ -1736,24 +1868,90 @@ onUnmounted(() => {
 
       </div>
 
-      <!-- INFORMASI PENANDATANGAN RESMI (DARI DATA WILAYAH BALAI DI REST API, MIS. K10) -->
+      <!-- PENANDATANGAN RESMI (DATA BALAI - DAPAT DIUBAH PADA FORM K10) -->
       <div
         v-if="config.signatureConfig && activeWilayahInfo"
-        class="pt-4 border-t-2 border-slate-300 space-y-2.5"
+        class="pt-4 border-t-2 border-slate-300 space-y-3"
       >
-        <h3 class="text-sm font-black text-black">
-          Penandatangan Resmi (Data Balai)
-        </h3>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-black text-black">
+            Penandatangan Resmi (Data Balai)
+          </h3>
+          <button
+            v-if="!isReadOnly && hasCustomSignatory"
+            type="button"
+            @click="kembalikanPenandatanganBawaan"
+            class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-400 text-slate-800 text-[11px] font-black transition cursor-pointer"
+          >
+            Kembalikan Bawaan Balai
+          </button>
+        </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div class="p-3 rounded-lg bg-slate-50 border border-slate-300">
-            <div class="text-[11px] font-bold text-slate-600">Kepala Balai</div>
-            <div class="font-black text-black mt-0.5">{{ activeWilayahInfo.nama_kepala_balai || '-' }}</div>
-            <div class="font-mono text-[11px] font-bold text-slate-700 mt-0.5">NIP. {{ activeWilayahInfo.nip_kepala_balai || '-' }}</div>
+          <!-- Kepala Balai -->
+          <div class="p-3.5 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5">
+            <div class="text-xs font-black text-slate-800">Kepala Balai</div>
+            <div>
+              <label for="sig-kepala-nama" class="block text-[11px] font-bold text-slate-700 mb-1">
+                Nama Kepala Balai
+              </label>
+              <input
+                id="sig-kepala-nama"
+                type="text"
+                maxlength="120"
+                :disabled="isReadOnly"
+                v-model="signatureForm.nama_kepala_balai"
+                placeholder="Nama lengkap & gelar..."
+                class="w-full bg-white border-2 border-slate-300 text-black font-black rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
+              />
+            </div>
+            <div>
+              <label for="sig-kepala-nip" class="block text-[11px] font-bold text-slate-700 mb-1">
+                NIP Kepala Balai
+              </label>
+              <input
+                id="sig-kepala-nip"
+                type="text"
+                maxlength="50"
+                :disabled="isReadOnly"
+                v-model="signatureForm.nip_kepala_balai"
+                placeholder="Contoh: 19740315 199803 2 007"
+                class="w-full bg-white border-2 border-slate-300 text-black font-mono font-bold rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
+              />
+            </div>
           </div>
-          <div class="p-3 rounded-lg bg-slate-50 border border-slate-300">
-            <div class="text-[11px] font-bold text-slate-600">Pembuat Laporan</div>
-            <div class="font-black text-black mt-0.5">{{ activeWilayahInfo.nama_pembuat_laporan || '-' }}</div>
-            <div class="font-mono text-[11px] font-bold text-slate-700 mt-0.5">NIP. {{ activeWilayahInfo.nip_pembuat_laporan || '-' }}</div>
+
+          <!-- Pembuat Laporan -->
+          <div class="p-3.5 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5">
+            <div class="text-xs font-black text-slate-800">Pembuat Laporan</div>
+            <div>
+              <label for="sig-pembuat-nama" class="block text-[11px] font-bold text-slate-700 mb-1">
+                Nama Pembuat Laporan
+              </label>
+              <input
+                id="sig-pembuat-nama"
+                type="text"
+                maxlength="120"
+                :disabled="isReadOnly"
+                v-model="signatureForm.nama_pembuat_laporan"
+                placeholder="Nama lengkap & gelar..."
+                class="w-full bg-white border-2 border-slate-300 text-black font-black rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
+              />
+            </div>
+            <div>
+              <label for="sig-pembuat-nip" class="block text-[11px] font-bold text-slate-700 mb-1">
+                NIP Pembuat Laporan
+              </label>
+              <input
+                id="sig-pembuat-nip"
+                type="text"
+                maxlength="50"
+                :disabled="isReadOnly"
+                v-model="signatureForm.nip_pembuat_laporan"
+                placeholder="Contoh: 19780104 200904 1 002"
+                class="w-full bg-white border-2 border-slate-300 text-black font-mono font-bold rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
+              />
+            </div>
           </div>
         </div>
       </div>

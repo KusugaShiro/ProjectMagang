@@ -314,6 +314,19 @@ export async function apiGetMatriksModul(id_laporan, modul = 'k1') {
 
 export async function apiSimpanMatriksModul(id_laporan, modul = 'k1', payloadBaris = []) {
   const m = modul.toLowerCase()
+  // Pada modul K6, validasi backend `baris.*.detail_klui.*.id_klui` memakai rule `distinct`
+  // lintas seluruh baris dalam 1 request. Kirim 1 baris jabatan per request agar seluruh 4 jabatan tersimpan bersih.
+  if (m === 'k6' && Array.isArray(payloadBaris) && payloadBaris.length > 1) {
+    let lastRes = null
+    for (const baris of payloadBaris) {
+      lastRes = await fetchApi(`/laporan/${id_laporan}/k6`, {
+        method: 'PUT',
+        body: JSON.stringify({ baris: [baris] }),
+      })
+    }
+    return lastRes
+  }
+
   return await fetchApi(`/laporan/${id_laporan}/${m}`, {
     method: 'PUT',
     body: JSON.stringify({ baris: payloadBaris }),

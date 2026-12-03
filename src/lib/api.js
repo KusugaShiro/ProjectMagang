@@ -5,6 +5,12 @@
 
 import { authToken, currentUser, setSession, clearSession } from './session'
 import { rapikanNamaSheetXlsxBlob } from './xlsxSheetRename'
+import {
+  syncDocumentNumbers,
+  ensureDocumentNumbersWithoutPrune,
+  assignDocumentNumber,
+  releaseDocumentNumber,
+} from './documentNumbers'
 
 const BASE_URL = import.meta.env.VITE_API_URL || '/api'
 
@@ -164,9 +170,19 @@ export async function apiGetDaftarLaporan(params = {}) {
   })
 
   const list = Array.isArray(res?.data) ? res.data : []
+  const isUnfiltered =
+    !params.id_wilayah &&
+    !params.tahun &&
+    !params.bulan &&
+    !params.triwulan &&
+    !params.status_laporan
+  const numMap = isUnfiltered
+    ? syncDocumentNumbers(list)
+    : ensureDocumentNumbersWithoutPrune(list)
 
   return list.map(item => ({
     ...item,
+    nomor_dokumen: numMap[String(item.id_laporan)] ?? null,
     modul_list: DAFTAR_MODUL_LAPORAN,
   }))
 }
@@ -185,7 +201,12 @@ export async function apiBuatLaporan({ id_wilayah, tahun, bulan, tanggal_laporan
       method: 'POST',
       body: JSON.stringify(payload),
     })
-    return res?.data || res
+    const created = res?.data || res
+    const nomor_dokumen = created?.id_laporan ? assignDocumentNumber(created.id_laporan) : null
+    return {
+      ...created,
+      nomor_dokumen,
+    }
   } catch (err) {
     if (err.status === 422 || err.message?.includes('sudah ada')) {
       const list = await apiGetDaftarLaporan({ id_wilayah, tahun, bulan })
@@ -222,6 +243,7 @@ export async function apiHapusLaporan(id_laporan) {
     method: 'DELETE',
     isJson: false,
   })
+  releaseDocumentNumber(id_laporan)
   return true
 }
 

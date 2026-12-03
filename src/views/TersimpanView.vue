@@ -56,6 +56,10 @@ const bulanNames = [
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ]
 
+function getNomorDokumen(item) {
+  return item?.nomor_dokumen ?? item?.id_laporan ?? '-'
+}
+
 function matchesNonStatusFilter(item) {
   if (daftarFilter.id_wilayah !== '' && Number(item.id_wilayah) !== Number(daftarFilter.id_wilayah)) {
     return false
@@ -69,7 +73,8 @@ function matchesNonStatusFilter(item) {
     const kodeWil = (item.wilayah?.kode_wilayah || (item.id_wilayah === 1 ? 'bjm' : 'btl')).toLowerCase()
     const namaBulan = (bulanNames[item.bulan] || '').toLowerCase()
     const twText = `tw ${item.triwulan} triwulan ${item.triwulan}`.toLowerCase()
-    const idText = `#${item.id_laporan} ${item.id_laporan}`
+    const noDok = getNomorDokumen(item)
+    const idText = `#${noDok} ${noDok}`
     const tahunText = String(item.tahun || '')
     const statusText = (item.status_laporan || '').toLowerCase()
     const tanggalText = String(item.tanggal_laporan || '').slice(0, 10)
@@ -81,7 +86,11 @@ function matchesNonStatusFilter(item) {
   return true
 }
 
-const baseFilteredItems = computed(() => items.value.filter(matchesNonStatusFilter))
+const baseFilteredItems = computed(() => {
+  return items.value
+    .filter(matchesNonStatusFilter)
+    .sort((a, b) => Number(getNomorDokumen(a)) - Number(getNomorDokumen(b)))
+})
 
 const statusCounts = computed(() => {
   const list = baseFilteredItems.value
@@ -216,7 +225,7 @@ async function prosesHapus() {
 
   try {
     await apiHapusLaporan(target.id_laporan)
-    feedbackMessage.value = `Laporan #${target.id_laporan} (${target.wilayah?.nama_kabupaten_kota} - ${bulanNames[target.bulan]} ${target.tahun}) berhasil dihapus.`
+    feedbackMessage.value = `Laporan No. ${getNomorDokumen(target)} (${target.wilayah?.nama_kabupaten_kota} - ${bulanNames[target.bulan]} ${target.tahun}) berhasil dihapus.`
     setTimeout(() => {
       feedbackMessage.value = ''
     }, 4000)
@@ -247,11 +256,11 @@ function mintaKonfirmasiAksi(action, item = null) {
     confirmModal.danger = false
   } else if (action === 'finalkan' && item) {
     confirmModal.title = 'Konfirmasi Finalkan Laporan'
-    confirmModal.message = `Apakah Anda yakin ingin memfinalkan laporan #${item.id_laporan}? Data akan dikunci dan tidak dapat diubah sebelum dibuka kembali.`
+    confirmModal.message = `Apakah Anda yakin ingin memfinalkan laporan No. ${getNomorDokumen(item)}? Data akan dikunci dan tidak dapat diubah sebelum dibuka kembali.`
     confirmModal.danger = false
   } else if (action === 'buka_kembali' && item) {
     confirmModal.title = 'Konfirmasi Buka Kembali Laporan'
-    confirmModal.message = `Apakah Anda yakin ingin membuka kembali laporan #${item.id_laporan} ke status Draf?`
+    confirmModal.message = `Apakah Anda yakin ingin membuka kembali laporan No. ${getNomorDokumen(item)} ke status Draf?`
     confirmModal.danger = true
   } else {
     return
@@ -286,7 +295,7 @@ async function lanjutKonfirmasiAksi() {
 async function prosesFinalkan(item) {
   try {
     await apiFinalkanLaporan(item.id_laporan)
-    feedbackMessage.value = `Laporan #${item.id_laporan} telah difinalkan dan dikunci.`
+    feedbackMessage.value = `Laporan No. ${getNomorDokumen(item)} telah difinalkan dan dikunci.`
     await muatDaftar()
   } catch (err) {
     errorMessage.value = err.message || 'Gagal memfinalkan laporan.'
@@ -296,7 +305,7 @@ async function prosesFinalkan(item) {
 async function prosesBukaKembali(item) {
   try {
     await apiBukaKembaliLaporan(item.id_laporan)
-    feedbackMessage.value = `Laporan #${item.id_laporan} dibuka kembali ke status draf.`
+    feedbackMessage.value = `Laporan No. ${getNomorDokumen(item)} dibuka kembali ke status draf.`
     await muatDaftar()
   } catch (err) {
     errorMessage.value = err.message || 'Gagal membuka kembali laporan.'
@@ -304,7 +313,7 @@ async function prosesBukaKembali(item) {
 }
 
 async function lihatLog(item) {
-  activeLogTitle.value = `Riwayat Perubahan #${item.id_laporan} - ${item.wilayah?.nama_kabupaten_kota} (${bulanNames[item.bulan]} ${item.tahun})`
+  activeLogTitle.value = `Riwayat Perubahan No. ${getNomorDokumen(item)} - ${item.wilayah?.nama_kabupaten_kota} (${bulanNames[item.bulan]} ${item.tahun})`
   isLogOpen.value = true
   isLogLoading.value = true
   try {
@@ -589,7 +598,7 @@ onUnmounted(() => {
             >
               <!-- No. Dok -->
               <td class="p-3 text-center font-mono text-black font-black">
-                #{{ item.id_laporan }}
+                {{ getNomorDokumen(item) }}
               </td>
 
               <!-- Wilayah -->
@@ -820,7 +829,7 @@ onUnmounted(() => {
             Apakah Anda yakin ingin menghapus dokumen laporan bulanan ini:
           </p>
           <div class="mt-2.5 p-3 rounded-lg bg-slate-50 border-2 border-slate-300 text-xs space-y-1 font-bold">
-            <div><strong class="text-black">No. Dokumen:</strong> #{{ itemToDelete?.id_laporan }}</div>
+            <div><strong class="text-black">No. Dokumen:</strong> {{ getNomorDokumen(itemToDelete) }}</div>
             <div><strong class="text-black">Wilayah:</strong> {{ itemToDelete?.wilayah?.nama_kabupaten_kota }}</div>
             <div><strong class="text-black">Periode:</strong> {{ bulanNames[itemToDelete?.bulan] }} {{ itemToDelete?.tahun }} (TW {{ itemToDelete?.triwulan }})</div>
           </div>

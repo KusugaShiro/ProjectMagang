@@ -20,6 +20,7 @@ import {
   saveSignatoryTemplate,
   deleteSignatoryTemplate,
 } from '../lib/signatoryTemplates'
+import { getNextAvailableDocumentNumber } from '../lib/documentNumbers'
 
 const props = defineProps({
   config: {
@@ -55,13 +56,15 @@ const triwulanOptions = [
   { value: 4, romawi: 'IV', label: 'Triwulan IV (Oktober - Desember)', bulanList: [10, 11, 12] },
 ]
 
-// State Filter Periode
+// State Filter Periode (mengikuti bulan dan tahun real-time)
+const waktuSekarangAwal = new Date()
+const bulanAwal = waktuSekarangAwal.getMonth() + 1
 const filter = reactive({
   id_wilayah: 1,
   jenis_periode: 'bulanan',
-  bulan: 1,
-  triwulan: 1,
-  tahun: 2026,
+  bulan: bulanAwal,
+  triwulan: hitungTriwulanDB(bulanAwal),
+  tahun: waktuSekarangAwal.getFullYear(),
 })
 
 // Rumus Triwulan sesuai Aturan Bisnis #1 PRD: (bulan + 2) DIV 3
@@ -151,25 +154,9 @@ function sinkronkanRingkasanLaporan(doc) {
   }
 }
 
-function cariPeriodeBaruBelumTersimpan(idWilayah, startTahun, list) {
-  const wil = Number(idWilayah)
-  const baseTahun = Number(startTahun) || 2026
-  const src = Array.isArray(list) ? list : []
-  for (let tahun = baseTahun; tahun <= baseTahun + 5; tahun++) {
-    for (let bulan = 1; bulan <= 12; bulan++) {
-      const exists = src.some(
-        item =>
-          Number(item.id_wilayah) === wil &&
-          Number(item.tahun) === tahun &&
-          Number(item.bulan) === bulan,
-      )
-      if (!exists) {
-        return { tahun, bulan }
-      }
-    }
-  }
-  return { tahun: baseTahun, bulan: 1 }
-}
+const calonNomorDokumen = computed(() => {
+  return getNextAvailableDocumentNumber(daftarLaporanRingkas.value)
+})
 
 function bacaPenandatanganTersimpan() {
   try {
@@ -352,107 +339,15 @@ const hasCustomSignatory = computed(() => {
   )
 })
 
-// Penyimpanan lokal baris tambahan frontend (mis. baris Madya pada K5 saat backend hanya menampung 2 jabatan)
-const LOCAL_ROWS_STORAGE_KEY = 'rekap_baris_tambahan_v1'
-
-function bacaBarisLokalMap() {
-  try {
-    const raw = localStorage.getItem(LOCAL_ROWS_STORAGE_KEY)
-    const parsed = raw ? JSON.parse(raw) : {}
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function kunciBarisLokal(modul, idWilayah, tahun, bulan, rowKey) {
-  return `${String(modul).toLowerCase()}:${Number(idWilayah)}:${Number(tahun)}:${Number(bulan)}:${rowKey}`
-}
-
-function muatBarisLokalBulanan(modul, idWilayah, tahun, bulan, nextRows) {
-  const localRows = (props.config.rows || []).filter(r => r.localOnly)
-  if (!localRows.length) return
-  const map = bacaBarisLokalMap()
-  localRows.forEach(r => {
-    const rKey = getRowId(r)
-    const saved = map[kunciBarisLokal(modul, idWilayah, tahun, bulan, rKey)]
-    if (!saved || !nextRows[rKey]) return
-    const mapped = { ...nextRows[rKey] }
-    ;(props.config.numericFields || []).forEach(sf => {
-      if (saved[sf.key] !== undefined && saved[sf.key] !== null) {
-        mapped[sf.key] = Number(saved[sf.key]) || 0
-      }
-    })
-    if (props.config.textField) {
-      const tk = props.config.textField.key
-      if (saved[tk] !== undefined) mapped[tk] = saved[tk] || ''
-    }
-    nextRows[rKey] = mapped
-  })
-}
-
-function muatBarisLokalTriwulan(modul, idWilayah, tahun, bulanListTw, nextRows) {
-  const localRows = (props.config.rows || []).filter(r => r.localOnly)
-  if (!localRows.length) return
-  const map = bacaBarisLokalMap()
-  const lastFields = props.config.triwulanConfig?.lastNonZeroFields || []
-
-  localRows.forEach(r => {
-    const rKey = getRowId(r)
-    if (!nextRows[rKey]) return
-    const mapped = { ...nextRows[rKey] }
-    ;(props.config.numericFields || []).forEach(sf => {
-      let acc = 0
-      bulanListTw.forEach(bln => {
-        const saved = map[kunciBarisLokal(modul, idWilayah, tahun, bln, rKey)]
-        const val = Number(saved?.[sf.key]) || 0
-        if (lastFields.includes(sf.key)) {
-          if (val > 0) acc = val
-        } else {
-          acc += val
-        }
-      })
-      mapped[sf.key] = acc
-    })
-    nextRows[rKey] = mapped
-  })
-}
-
-function simpanBarisLokalBulanan(modul, idWilayah, tahun, bulan) {
-  const localRows = (props.config.rows || []).filter(r => r.localOnly)
-  if (!localRows.length) return
-  try {
-    const map = bacaBarisLokalMap()
-    localRows.forEach(r => {
-      const rKey = getRowId(r)
-      const rowVal = rowsData[rKey] || {}
-      const entry = {}
-      ;(props.config.numericFields || []).forEach(sf => {
-        const rawNum = Number(rowVal[sf.key]) || 0
-        entry[sf.key] = sf.decimal
-          ? Math.max(0, Math.round(rawNum * 100) / 100)
-          : Math.max(0, Math.floor(rawNum))
-      })
-      if (props.config.textField) {
-        const tk = props.config.textField.key
-        entry[tk] = rowVal[tk] || ''
-      }
-      map[kunciBarisLokal(modul, idWilayah, tahun, bulan, rKey)] = entry
-    })
-    localStorage.setItem(LOCAL_ROWS_STORAGE_KEY, JSON.stringify(map))
-  } catch {
-    // Abaikan jika penyimpanan browser tidak tersedia
-  }
-}
-
 // Tanggal laporan (kolom `tanggal_laporan` di `laporan_bulanan`)
 const tanggalLaporan = ref('')
 
-function defaultEndOfMonthDate(tahun, bulan) {
-  const t = Number(tahun) || new Date().getFullYear()
-  const b = Number(bulan) || 1
-  const lastDay = new Date(t, b, 0).getDate()
-  return `${t}-${String(b).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
+function todayLocalDateString() {
+  const d = new Date()
+  const t = d.getFullYear()
+  const b = String(d.getMonth() + 1).padStart(2, '0')
+  const h = String(d.getDate()).padStart(2, '0')
+  return `${t}-${b}-${h}`
 }
 
 const isTriwulanView = computed(() => activeLaporan.value?.jenis_periode === 'triwulan')
@@ -692,7 +587,6 @@ async function bukaFormIsian(force = false) {
       }
 
       triwulanMeta.value = resTw?.meta || null
-      muatBarisLokalTriwulan(props.config.modul || 'k1', filter.id_wilayah, filter.tahun, twOpt.bulanList, nextRows)
       applyRowsData(nextRows)
       activeLaporan.value = {
         id_laporan: null,
@@ -777,16 +671,15 @@ async function bukaFormIsian(force = false) {
       }
 
       // Perbarui semua state sekaligus setelah data siap agar tidak ada glitch/flicker
-      muatBarisLokalBulanan(props.config.modul || 'k1', doc.id_wilayah, doc.tahun, doc.bulan, nextRows)
       triwulanMeta.value = null
       tanggalLaporan.value = doc.tanggal_laporan
         ? String(doc.tanggal_laporan).slice(0, 10)
-        : defaultEndOfMonthDate(doc.tahun, doc.bulan)
+        : todayLocalDateString()
       applyRowsData(nextRows)
       activeLaporan.value = { ...doc, wilayah: wilObj, jenis_periode: 'bulanan' }
     } else {
       // Periode belum pernah disimpan: jangan buat dokumen di database sebelum user klik Simpan
-      const defaultTgl = defaultEndOfMonthDate(filter.tahun, filter.bulan)
+      const defaultTgl = todayLocalDateString()
       triwulanMeta.value = null
       tanggalLaporan.value = defaultTgl
       applyRowsData(nextRows)
@@ -1019,9 +912,7 @@ async function simpan() {
         return payloadItem
       })
     } else if (isGenericMatrixForm.value) {
-      payloadBaris = props.config.rows
-        .filter(r => !r.localOnly)
-        .map(r => {
+      payloadBaris = props.config.rows.map(r => {
           const rKey = getRowId(r)
           const rowVal = rowsData[rKey] || {}
           if (props.config.toApiRow) {
@@ -1073,9 +964,7 @@ async function simpan() {
         id_wilayah: Number(activeLaporan.value.id_wilayah),
         tahun: Number(activeLaporan.value.tahun),
         bulan: Number(activeLaporan.value.bulan),
-        tanggal_laporan:
-          tanggalLaporan.value ||
-          defaultEndOfMonthDate(activeLaporan.value.tahun, activeLaporan.value.bulan),
+        tanggal_laporan: tanggalLaporan.value || todayLocalDateString(),
       })
       activeLaporan.value = {
         ...createdDoc,
@@ -1093,12 +982,6 @@ async function simpan() {
     if (props.config.signatureConfig) {
       simpanPenandatanganAktif(activeLaporan.value.id_wilayah)
     }
-    simpanBarisLokalBulanan(
-      props.config.modul || 'k1',
-      activeLaporan.value.id_wilayah,
-      activeLaporan.value.tahun,
-      activeLaporan.value.bulan
-    )
     sinkronkanRingkasanLaporan(activeLaporan.value)
     markFormSaved()
     successMessage.value = 'Laporan tersimpan.'
@@ -1408,14 +1291,11 @@ async function muatMaster() {
       filter.tahun = ctx.tahun
       await bukaFormIsian(true)
     } else {
-      const fresh = cariPeriodeBaruBelumTersimpan(
-        filter.id_wilayah,
-        filter.tahun,
-        daftarLaporanRingkas.value,
-      )
+      const now = new Date()
       filter.jenis_periode = 'bulanan'
-      filter.tahun = fresh.tahun
-      filter.bulan = fresh.bulan
+      filter.tahun = now.getFullYear()
+      filter.bulan = now.getMonth() + 1
+      filter.triwulan = hitungTriwulanDB(filter.bulan)
     }
   } catch (err) {
     errorMessage.value = 'Gagal memuat data master wilayah: ' + (err.message || err)
@@ -1555,7 +1435,7 @@ onUnmounted(() => {
             class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-900 border border-slate-400"
           >
             <span class="w-2 h-2 rounded-full bg-slate-700"></span>
-            Periode ini sudah tersimpan (No. Dokumen #{{ dokumenTerpilihDiFilter.id_laporan }} - {{ dokumenTerpilihDiFilter.status_laporan === 'final' ? 'Final' : 'Draf' }})
+            Periode ini sudah tersimpan (No. Dokumen {{ dokumenTerpilihDiFilter.nomor_dokumen ?? dokumenTerpilihDiFilter.id_laporan }} - {{ dokumenTerpilihDiFilter.status_laporan === 'final' ? 'Final' : 'Draf' }})
           </span>
           <span
             v-else-if="!isTriwulanMode"
@@ -1596,11 +1476,11 @@ onUnmounted(() => {
           </h2>
           <div class="flex flex-wrap items-center gap-3 mt-1 text-xs text-black font-bold">
             <template v-if="activeLaporan.id_laporan">
-              <span>No. Dokumen: <strong class="font-mono text-black">#{{ activeLaporan.id_laporan }}</strong></span>
+              <span>No. Dokumen: <strong class="font-mono text-black">{{ activeLaporan.nomor_dokumen ?? activeLaporan.id_laporan }}</strong></span>
               <span>&bull;</span>
             </template>
             <template v-else-if="activeLaporan.jenis_periode === 'bulanan'">
-              <span class="text-amber-900 font-black">Dokumen Baru (Belum Disimpan)</span>
+              <span>No. Dokumen: <strong class="font-mono text-amber-900">{{ calonNomorDokumen }}</strong> <span class="text-amber-900 font-black">(Belum Disimpan)</span></span>
               <span>&bull;</span>
             </template>
             <span>Triwulan: <strong class="font-mono text-black">TW {{ activeLaporan.triwulan }}</strong></span>

@@ -52,7 +52,7 @@ export const formK5 = {
   rows: [
     { key: 'pertama', id_jabatan: 4, no: 1, label: 'Pertama' },
     { key: 'muda', id_jabatan: 5, no: 2, label: 'Muda' },
-    { key: 'madya', id_jabatan: 6, no: 3, label: 'Madya', localOnly: true },
+    { key: 'madya', id_jabatan: 6, no: 3, label: 'Madya' },
   ],
 
   numericFields: K5_NUMERIC_FIELDS,

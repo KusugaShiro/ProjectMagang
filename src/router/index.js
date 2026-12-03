@@ -4,6 +4,7 @@ import FormContainerView from '../views/FormContainerView.vue'
 import TersimpanView from '../views/TersimpanView.vue'
 import LoginView from '../views/LoginView.vue'
 import { isAuthenticated } from '../lib/session'
+import { clearActiveFormContext } from '../lib/activeFormContext'
 
 const routes = [
   {
@@ -53,4 +54,10 @@ router.beforeEach((to) => {
     return { path: '/' }
   }
   return true
+})
+
+router.afterEach((to) => {
+  if (to.name !== 'FormInput') {
+    clearActiveFormContext()
+  }
 })

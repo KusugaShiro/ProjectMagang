@@ -4,6 +4,7 @@
  */
 
 import { authToken, currentUser, setSession, clearSession } from './session'
+import { rapikanNamaSheetXlsxBlob } from './xlsxSheetRename'
 
 const BASE_URL = import.meta.env.VITE_API_URL || '/api'
 
@@ -402,7 +403,8 @@ export async function apiUnduhExcelResmi({ id_wilayah, tahun, triwulan = null, k
     throw new Error(message)
   }
 
-  const blob = await res.blob()
+  const rawBlob = await res.blob()
+  const blob = await rapikanNamaSheetXlsxBlob(rawBlob)
   const headerName = parseFilenameFromDisposition(res.headers.get('content-disposition'))
   const kode = kodeWilayah || (Number(id_wilayah) === 1 ? 'BJM' : 'BTL')
   const fallbackName = triwulan

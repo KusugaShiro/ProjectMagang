@@ -11,6 +11,7 @@ import {
   apiUnduhExcelResmi,
 } from '../lib/api'
 import { formList } from '../forms'
+import { setActiveFormContext } from '../lib/activeFormContext'
 
 const route = useRoute()
 const router = useRouter()
@@ -172,14 +173,13 @@ async function downloadExcelBaris(item) {
 
 function bukaLaporan(item, targetModul) {
   const modul = (targetModul || item.kode || item.modul || 'k1').toLowerCase()
-  router.push({
-    path: `/input/${modul}`,
-    query: {
-      id_wilayah: item.id_wilayah,
-      bulan: item.bulan,
-      tahun: item.tahun,
-    },
+  setActiveFormContext({
+    id_wilayah: item.id_wilayah,
+    jenis_periode: 'bulanan',
+    bulan: item.bulan,
+    tahun: item.tahun,
   })
+  router.push(`/input/${modul}`)
 }
 
 function getNamaModul(kode) {

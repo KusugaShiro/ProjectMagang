@@ -359,7 +359,7 @@ const currentTitle = computed(() => {
                   {{ currentUser?.username || 'pengawas' }}
                 </div>
                 <div class="text-[10px] text-slate-600 font-bold">
-                  UPTD Balai Pengawasan Wilayah I
+                  UPTD Balai Pengawasan Ketenagakerjaan Wilayah I
                 </div>
               </div>
 

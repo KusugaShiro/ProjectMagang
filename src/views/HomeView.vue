@@ -1,6 +1,10 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { apiGetDaftarLaporan, apiGetMasterWilayah, hitungTriwulanDB } from '../lib/api'
+import { setActiveFormContext } from '../lib/activeFormContext'
+
+const router = useRouter()
 
 const bulanNames = [
   '', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -186,6 +190,18 @@ function pilihBulan(bulanNum) {
   selectedBulanDetail.value = bulanNum
 }
 
+function bukaBulanAktif() {
+  const info = activeMonthInfo.value
+  if (!info || !info.docs?.length) return
+  setActiveFormContext({
+    id_wilayah: info.docs[0].id_wilayah,
+    jenis_periode: 'bulanan',
+    bulan: info.bulan,
+    tahun: selectedTahun.value,
+  })
+  router.push('/input/k1')
+}
+
 async function muatRingkasan() {
   isLoadingSummary.value = true
   summaryError.value = ''
@@ -223,7 +239,7 @@ onMounted(() => {
           Sistem Rekapitulasi Pelaporan Pengawasan Ketenagakerjaan &amp; K3
         </p>
         <h1 class="text-2xl sm:text-3xl font-black text-black tracking-tight mb-5">
-          UPTD Balai Pengawasan Wilayah I Kalimantan Selatan
+          UPTD Balai Pengawasan Ketenagakerjaan Wilayah I Kalimantan Selatan
         </h1>
         <div class="flex flex-wrap gap-3">
           <router-link
@@ -522,20 +538,14 @@ onMounted(() => {
               </span>
             </div>
 
-            <router-link
+            <button
               v-if="activeMonthInfo.docs.length > 0"
-              :to="{
-                path: '/input/k1',
-                query: {
-                  id_wilayah: activeMonthInfo.docs[0].id_wilayah,
-                  bulan: activeMonthInfo.bulan,
-                  tahun: selectedTahun,
-                }
-              }"
-              class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-400 text-black text-[11px] font-black transition shrink-0"
+              type="button"
+              @click="bukaBulanAktif"
+              class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-400 text-black text-[11px] font-black transition shrink-0 cursor-pointer"
             >
               Buka Bulan Ini
-            </router-link>
+            </button>
           </div>
         </div>
 

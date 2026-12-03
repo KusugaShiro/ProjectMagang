@@ -1,6 +1,6 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
-import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   apiGetMasterWilayah,
   apiGetDaftarLaporan,
@@ -14,6 +14,12 @@ import {
   hitungTriwulanDB,
 } from '../lib/api'
 import { hasActiveUnsavedChanges, bypassUnsavedGuard } from '../lib/unsavedGuard'
+import { activeFormContext, setActiveFormContext, clearActiveFormContext } from '../lib/activeFormContext'
+import {
+  loadSignatoryTemplates,
+  saveSignatoryTemplate,
+  deleteSignatoryTemplate,
+} from '../lib/signatoryTemplates'
 
 const props = defineProps({
   config: {
@@ -23,6 +29,7 @@ const props = defineProps({
 })
 
 const route = useRoute()
+const router = useRouter()
 
 // Master Data Wilayah & Pilihan Bulan
 const daftarWilayah = ref([])
@@ -71,6 +78,7 @@ const activeTriwulanRomawi = computed(() => {
 // State Dokumen Laporan Aktif
 const isFormOpen = ref(false)
 const activeLaporan = ref(null)
+const daftarLaporanRingkas = ref([])
 const rowsData = reactive({})
 const isLoading = ref(false)
 const isOpeningForm = ref(false)
@@ -79,6 +87,21 @@ const isWorkflowLoading = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
 const triwulanMeta = ref(null)
+
+// Template Nama & NIP Penandatangan (Kepala Balai & Pembuat Laporan)
+const signatoryTemplates = reactive(loadSignatoryTemplates())
+const selectedTemplateId = reactive({
+  kepala_balai: '',
+  pembuat_laporan: '',
+})
+const templateFeedback = reactive({
+  kepala_balai: '',
+  pembuat_laporan: '',
+})
+const templateFeedbackTimers = {
+  kepala_balai: null,
+  pembuat_laporan: null,
+}
 
 // Penandatangan resmi dari data wilayah_pengawasan (dapat disesuaikan di tampilan form K10)
 const SIGNATORY_STORAGE_KEY = 'rekap_penandatangan_balai_v1'
@@ -94,6 +117,60 @@ const activeWilayahInfo = computed(() => {
   return daftarWilayah.value.find(w => w.id_wilayah === activeLaporan.value.id_wilayah) || activeLaporan.value.wilayah
 })
 
+const dokumenTerpilihDiFilter = computed(() => {
+  if (isTriwulanMode.value) return null
+  return (
+    daftarLaporanRingkas.value.find(
+      l =>
+        Number(l.id_wilayah) === Number(filter.id_wilayah) &&
+        Number(l.tahun) === Number(filter.tahun) &&
+        Number(l.bulan) === Number(filter.bulan),
+    ) || null
+  )
+})
+
+function sinkronkanRingkasanLaporan(doc) {
+  if (!doc || !doc.id_laporan) return
+  const idx = daftarLaporanRingkas.value.findIndex(
+    item =>
+      Number(item.id_laporan) === Number(doc.id_laporan) ||
+      (Number(item.id_wilayah) === Number(doc.id_wilayah) &&
+        Number(item.tahun) === Number(doc.tahun) &&
+        Number(item.bulan) === Number(doc.bulan)),
+  )
+  const cleanDoc = {
+    ...doc,
+    id_wilayah: Number(doc.id_wilayah),
+    tahun: Number(doc.tahun),
+    bulan: Number(doc.bulan),
+  }
+  if (idx >= 0) {
+    daftarLaporanRingkas.value[idx] = { ...daftarLaporanRingkas.value[idx], ...cleanDoc }
+  } else {
+    daftarLaporanRingkas.value.unshift(cleanDoc)
+  }
+}
+
+function cariPeriodeBaruBelumTersimpan(idWilayah, startTahun, list) {
+  const wil = Number(idWilayah)
+  const baseTahun = Number(startTahun) || 2026
+  const src = Array.isArray(list) ? list : []
+  for (let tahun = baseTahun; tahun <= baseTahun + 5; tahun++) {
+    for (let bulan = 1; bulan <= 12; bulan++) {
+      const exists = src.some(
+        item =>
+          Number(item.id_wilayah) === wil &&
+          Number(item.tahun) === tahun &&
+          Number(item.bulan) === bulan,
+      )
+      if (!exists) {
+        return { tahun, bulan }
+      }
+    }
+  }
+  return { tahun: baseTahun, bulan: 1 }
+}
+
 function bacaPenandatanganTersimpan() {
   try {
     const raw = localStorage.getItem(SIGNATORY_STORAGE_KEY)
@@ -104,6 +181,115 @@ function bacaPenandatanganTersimpan() {
   }
 }
 
+function getSignatoryPair(role) {
+  if (role === 'kepala_balai') {
+    return {
+      nama: String(signatureForm.nama_kepala_balai || '').trim(),
+      nip: String(signatureForm.nip_kepala_balai || '').trim(),
+    }
+  }
+  return {
+    nama: String(signatureForm.nama_pembuat_laporan || '').trim(),
+    nip: String(signatureForm.nip_pembuat_laporan || '').trim(),
+  }
+}
+
+function setSignatoryPair(role, nama, nip) {
+  if (role === 'kepala_balai') {
+    signatureForm.nama_kepala_balai = nama || ''
+    signatureForm.nip_kepala_balai = nip || ''
+  } else {
+    signatureForm.nama_pembuat_laporan = nama || ''
+    signatureForm.nip_pembuat_laporan = nip || ''
+  }
+}
+
+function sinkronPilihanTemplate(role) {
+  const { nama, nip } = getSignatoryPair(role)
+  const list = signatoryTemplates[role] || []
+  const matched = list.find(
+    item =>
+      item.nama.trim().toLowerCase() === nama.toLowerCase() &&
+      item.nip.trim().toLowerCase() === nip.toLowerCase(),
+  )
+  if (matched) {
+    selectedTemplateId[role] = matched.id
+    return
+  }
+  const wil = activeWilayahInfo.value
+  if (wil) {
+    const defNama = String(role === 'kepala_balai' ? wil.nama_kepala_balai : wil.nama_pembuat_laporan || '').trim()
+    const defNip = String(role === 'kepala_balai' ? wil.nip_kepala_balai : wil.nip_pembuat_laporan || '').trim()
+    if (defNama && nama.toLowerCase() === defNama.toLowerCase() && nip.toLowerCase() === defNip.toLowerCase()) {
+      selectedTemplateId[role] = '__default__'
+      return
+    }
+  }
+  selectedTemplateId[role] = ''
+}
+
+function tampilkanFeedbackTemplate(role, pesan) {
+  templateFeedback[role] = pesan
+  if (templateFeedbackTimers[role]) {
+    clearTimeout(templateFeedbackTimers[role])
+  }
+  templateFeedbackTimers[role] = setTimeout(() => {
+    templateFeedback[role] = ''
+  }, 3200)
+}
+
+function pilihTemplatePenandatangan(role, event) {
+  const val = event?.target?.value || ''
+  if (val === '__default__') {
+    const wil = activeWilayahInfo.value
+    if (wil) {
+      if (role === 'kepala_balai') {
+        setSignatoryPair(role, wil.nama_kepala_balai || '', wil.nip_kepala_balai || '')
+      } else {
+        setSignatoryPair(role, wil.nama_pembuat_laporan || '', wil.nip_pembuat_laporan || '')
+      }
+    }
+    selectedTemplateId[role] = '__default__'
+    return
+  }
+  const item = (signatoryTemplates[role] || []).find(t => t.id === val)
+  if (item) {
+    setSignatoryPair(role, item.nama, item.nip)
+    selectedTemplateId[role] = item.id
+  } else {
+    selectedTemplateId[role] = ''
+  }
+}
+
+function simpanTemplatePenandatangan(role) {
+  if (isReadOnly.value) return
+  const { nama, nip } = getSignatoryPair(role)
+  const res = saveSignatoryTemplate(role, { nama, nip })
+  if (!res.ok) {
+    tampilkanFeedbackTemplate(role, res.error || 'Gagal menyimpan template.')
+    return
+  }
+  signatoryTemplates[role] = res.templates[role]
+  selectedTemplateId[role] = res.item.id
+  if (res.status === 'updated') {
+    tampilkanFeedbackTemplate(role, 'Template diperbarui.')
+  } else if (res.status === 'exists') {
+    tampilkanFeedbackTemplate(role, 'Template sudah tersedia.')
+  } else {
+    tampilkanFeedbackTemplate(role, 'Template disimpan.')
+  }
+}
+
+function hapusTemplatePenandatangan(role) {
+  if (isReadOnly.value) return
+  const id = selectedTemplateId[role]
+  if (!id || id === '__default__') return
+  const updated = deleteSignatoryTemplate(role, id)
+  signatoryTemplates[role] = updated[role]
+  selectedTemplateId[role] = ''
+  tampilkanFeedbackTemplate(role, 'Template dihapus.')
+}
+
 function muatPenandatanganAktif(wilObj) {
   const base = wilObj || {}
   const savedMap = bacaPenandatanganTersimpan()
@@ -112,6 +298,8 @@ function muatPenandatanganAktif(wilObj) {
   signatureForm.nip_kepala_balai = override?.nip_kepala_balai ?? (base.nip_kepala_balai || '')
   signatureForm.nama_pembuat_laporan = override?.nama_pembuat_laporan ?? (base.nama_pembuat_laporan || '')
   signatureForm.nip_pembuat_laporan = override?.nip_pembuat_laporan ?? (base.nip_pembuat_laporan || '')
+  sinkronPilihanTemplate('kepala_balai')
+  sinkronPilihanTemplate('pembuat_laporan')
 }
 
 function simpanPenandatanganAktif(idWilayah) {
@@ -136,7 +324,23 @@ function kembalikanPenandatanganBawaan() {
   signatureForm.nip_kepala_balai = activeWilayahInfo.value.nip_kepala_balai || ''
   signatureForm.nama_pembuat_laporan = activeWilayahInfo.value.nama_pembuat_laporan || ''
   signatureForm.nip_pembuat_laporan = activeWilayahInfo.value.nip_pembuat_laporan || ''
+  sinkronPilihanTemplate('kepala_balai')
+  sinkronPilihanTemplate('pembuat_laporan')
 }
+
+watch(
+  () => [signatureForm.nama_kepala_balai, signatureForm.nip_kepala_balai],
+  () => {
+    if (props.config.signatureConfig) sinkronPilihanTemplate('kepala_balai')
+  },
+)
+
+watch(
+  () => [signatureForm.nama_pembuat_laporan, signatureForm.nip_pembuat_laporan],
+  () => {
+    if (props.config.signatureConfig) sinkronPilihanTemplate('pembuat_laporan')
+  },
+)
 
 const hasCustomSignatory = computed(() => {
   if (!props.config.signatureConfig || !activeWilayahInfo.value) return false
@@ -147,6 +351,99 @@ const hasCustomSignatory = computed(() => {
     signatureForm.nip_pembuat_laporan !== (activeWilayahInfo.value.nip_pembuat_laporan || '')
   )
 })
+
+// Penyimpanan lokal baris tambahan frontend (mis. baris Madya pada K5 saat backend hanya menampung 2 jabatan)
+const LOCAL_ROWS_STORAGE_KEY = 'rekap_baris_tambahan_v1'
+
+function bacaBarisLokalMap() {
+  try {
+    const raw = localStorage.getItem(LOCAL_ROWS_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function kunciBarisLokal(modul, idWilayah, tahun, bulan, rowKey) {
+  return `${String(modul).toLowerCase()}:${Number(idWilayah)}:${Number(tahun)}:${Number(bulan)}:${rowKey}`
+}
+
+function muatBarisLokalBulanan(modul, idWilayah, tahun, bulan, nextRows) {
+  const localRows = (props.config.rows || []).filter(r => r.localOnly)
+  if (!localRows.length) return
+  const map = bacaBarisLokalMap()
+  localRows.forEach(r => {
+    const rKey = getRowId(r)
+    const saved = map[kunciBarisLokal(modul, idWilayah, tahun, bulan, rKey)]
+    if (!saved || !nextRows[rKey]) return
+    const mapped = { ...nextRows[rKey] }
+    ;(props.config.numericFields || []).forEach(sf => {
+      if (saved[sf.key] !== undefined && saved[sf.key] !== null) {
+        mapped[sf.key] = Number(saved[sf.key]) || 0
+      }
+    })
+    if (props.config.textField) {
+      const tk = props.config.textField.key
+      if (saved[tk] !== undefined) mapped[tk] = saved[tk] || ''
+    }
+    nextRows[rKey] = mapped
+  })
+}
+
+function muatBarisLokalTriwulan(modul, idWilayah, tahun, bulanListTw, nextRows) {
+  const localRows = (props.config.rows || []).filter(r => r.localOnly)
+  if (!localRows.length) return
+  const map = bacaBarisLokalMap()
+  const lastFields = props.config.triwulanConfig?.lastNonZeroFields || []
+
+  localRows.forEach(r => {
+    const rKey = getRowId(r)
+    if (!nextRows[rKey]) return
+    const mapped = { ...nextRows[rKey] }
+    ;(props.config.numericFields || []).forEach(sf => {
+      let acc = 0
+      bulanListTw.forEach(bln => {
+        const saved = map[kunciBarisLokal(modul, idWilayah, tahun, bln, rKey)]
+        const val = Number(saved?.[sf.key]) || 0
+        if (lastFields.includes(sf.key)) {
+          if (val > 0) acc = val
+        } else {
+          acc += val
+        }
+      })
+      mapped[sf.key] = acc
+    })
+    nextRows[rKey] = mapped
+  })
+}
+
+function simpanBarisLokalBulanan(modul, idWilayah, tahun, bulan) {
+  const localRows = (props.config.rows || []).filter(r => r.localOnly)
+  if (!localRows.length) return
+  try {
+    const map = bacaBarisLokalMap()
+    localRows.forEach(r => {
+      const rKey = getRowId(r)
+      const rowVal = rowsData[rKey] || {}
+      const entry = {}
+      ;(props.config.numericFields || []).forEach(sf => {
+        const rawNum = Number(rowVal[sf.key]) || 0
+        entry[sf.key] = sf.decimal
+          ? Math.max(0, Math.round(rawNum * 100) / 100)
+          : Math.max(0, Math.floor(rawNum))
+      })
+      if (props.config.textField) {
+        const tk = props.config.textField.key
+        entry[tk] = rowVal[tk] || ''
+      }
+      map[kunciBarisLokal(modul, idWilayah, tahun, bulan, rKey)] = entry
+    })
+    localStorage.setItem(LOCAL_ROWS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Abaikan jika penyimpanan browser tidak tersedia
+  }
+}
 
 // Tanggal laporan (kolom `tanggal_laporan` di `laporan_bulanan`)
 const tanggalLaporan = ref('')
@@ -395,6 +692,7 @@ async function bukaFormIsian(force = false) {
       }
 
       triwulanMeta.value = resTw?.meta || null
+      muatBarisLokalTriwulan(props.config.modul || 'k1', filter.id_wilayah, filter.tahun, twOpt.bulanList, nextRows)
       applyRowsData(nextRows)
       activeLaporan.value = {
         id_laporan: null,
@@ -406,6 +704,13 @@ async function bukaFormIsian(force = false) {
         status_laporan: 'rekap',
         wilayah: wilObj,
       }
+      setActiveFormContext({
+        id_wilayah: filter.id_wilayah,
+        jenis_periode: 'triwulan',
+        bulan: filter.bulan,
+        triwulan: twOpt.value,
+        tahun: filter.tahun,
+      })
       if (props.config.signatureConfig) {
         muatPenandatanganAktif(wilObj)
       }
@@ -422,65 +727,90 @@ async function bukaFormIsian(force = false) {
       bulan: filter.bulan,
     })
 
-    let doc = list.find(l => l.id_wilayah === Number(filter.id_wilayah) && l.tahun === Number(filter.tahun) && l.bulan === Number(filter.bulan))
+    const doc = list.find(
+      l =>
+        Number(l.id_wilayah) === Number(filter.id_wilayah) &&
+        Number(l.tahun) === Number(filter.tahun) &&
+        Number(l.bulan) === Number(filter.bulan),
+    )
 
-    if (!doc) {
+    const nextRows = buildEmptyRows()
+    const wilObj = daftarWilayah.value.find(w => Number(w.id_wilayah) === Number(filter.id_wilayah)) || doc?.wilayah || null
+
+    if (doc) {
+      sinkronkanRingkasanLaporan(doc)
+      const resModul = await apiGetMatriksModul(doc.id_laporan, props.config.modul || 'k1')
+      if (resModul?.data && Array.isArray(resModul.data) && resModul.data.length > 0) {
+        resModul.data.forEach(item => {
+          if (isGenericMatrixForm.value && props.config.numericFields) {
+            const matchedRow = findConfigRow(item)
+            const rKey = matchedRow ? getRowId(matchedRow) : (item.id_klui ?? item.id_jabatan)
+            if (rKey && nextRows[rKey]) {
+              const sourceItem = props.config.fromApiRow ? props.config.fromApiRow(item) : item
+              const mapped = { ...nextRows[rKey] }
+              props.config.numericFields.forEach(sf => {
+                const rawVal = sourceItem[sf.key] ?? (sf.apiKey ? sourceItem[sf.apiKey] : undefined)
+                if (rawVal !== undefined && rawVal !== null) {
+                  mapped[sf.key] = Number(rawVal) || 0
+                }
+              })
+              if (props.config.textField) {
+                const tk = props.config.textField.key
+                const rawText = sourceItem[tk] ?? (props.config.textField.apiKey ? sourceItem[props.config.textField.apiKey] : undefined)
+                mapped[tk] = rawText ?? ''
+              } else if (props.config.staticCell) {
+                const tk = props.config.staticCell.key || 'keterangan'
+                mapped[tk] = props.config.staticCell.text
+              }
+              nextRows[rKey] = mapped
+            }
+          } else {
+            const key = item.id_jabatan
+            if (key && nextRows[key]) {
+              nextRows[key] = {
+                ...nextRows[key],
+                ...item,
+              }
+            }
+          }
+        })
+      }
+
+      // Perbarui semua state sekaligus setelah data siap agar tidak ada glitch/flicker
+      muatBarisLokalBulanan(props.config.modul || 'k1', doc.id_wilayah, doc.tahun, doc.bulan, nextRows)
+      triwulanMeta.value = null
+      tanggalLaporan.value = doc.tanggal_laporan
+        ? String(doc.tanggal_laporan).slice(0, 10)
+        : defaultEndOfMonthDate(doc.tahun, doc.bulan)
+      applyRowsData(nextRows)
+      activeLaporan.value = { ...doc, wilayah: wilObj, jenis_periode: 'bulanan' }
+    } else {
+      // Periode belum pernah disimpan: jangan buat dokumen di database sebelum user klik Simpan
       const defaultTgl = defaultEndOfMonthDate(filter.tahun, filter.bulan)
-      doc = await apiBuatLaporan({
+      triwulanMeta.value = null
+      tanggalLaporan.value = defaultTgl
+      applyRowsData(nextRows)
+      activeLaporan.value = {
+        id_laporan: null,
         id_wilayah: Number(filter.id_wilayah),
         tahun: Number(filter.tahun),
         bulan: Number(filter.bulan),
+        triwulan: hitungTriwulanDB(filter.bulan),
         tanggal_laporan: defaultTgl,
-      })
+        jenis_periode: 'bulanan',
+        status_laporan: 'belum_disimpan',
+        wilayah: wilObj,
+      }
     }
 
-    const nextRows = buildEmptyRows()
-    const resModul = await apiGetMatriksModul(doc.id_laporan, props.config.modul || 'k1')
-    if (resModul?.data && Array.isArray(resModul.data) && resModul.data.length > 0) {
-      resModul.data.forEach(item => {
-        if (isGenericMatrixForm.value && props.config.numericFields) {
-          const matchedRow = findConfigRow(item)
-          const rKey = matchedRow ? getRowId(matchedRow) : (item.id_klui ?? item.id_jabatan)
-          if (rKey && nextRows[rKey]) {
-            const sourceItem = props.config.fromApiRow ? props.config.fromApiRow(item) : item
-            const mapped = { ...nextRows[rKey] }
-            props.config.numericFields.forEach(sf => {
-              const rawVal = sourceItem[sf.key] ?? (sf.apiKey ? sourceItem[sf.apiKey] : undefined)
-              if (rawVal !== undefined && rawVal !== null) {
-                mapped[sf.key] = Number(rawVal) || 0
-              }
-            })
-            if (props.config.textField) {
-              const tk = props.config.textField.key
-              const rawText = sourceItem[tk] ?? (props.config.textField.apiKey ? sourceItem[props.config.textField.apiKey] : undefined)
-              mapped[tk] = rawText ?? ''
-            } else if (props.config.staticCell) {
-              const tk = props.config.staticCell.key || 'keterangan'
-              mapped[tk] = props.config.staticCell.text
-            }
-            nextRows[rKey] = mapped
-          }
-        } else {
-          const key = item.id_jabatan
-          if (key && nextRows[key]) {
-            nextRows[key] = {
-              ...nextRows[key],
-              ...item,
-            }
-          }
-        }
-      })
-    }
-
-    // Perbarui semua state sekaligus setelah data siap agar tidak ada glitch/flicker
-    triwulanMeta.value = null
-    tanggalLaporan.value = doc.tanggal_laporan
-      ? String(doc.tanggal_laporan).slice(0, 10)
-      : defaultEndOfMonthDate(doc.tahun, doc.bulan)
-    applyRowsData(nextRows)
-    activeLaporan.value = { ...doc, jenis_periode: 'bulanan' }
+    setActiveFormContext({
+      id_wilayah: activeLaporan.value.id_wilayah,
+      jenis_periode: 'bulanan',
+      bulan: activeLaporan.value.bulan,
+      triwulan: activeLaporan.value.triwulan,
+      tahun: activeLaporan.value.tahun,
+    })
     if (props.config.signatureConfig) {
-      const wilObj = daftarWilayah.value.find(w => w.id_wilayah === doc.id_wilayah) || doc.wilayah
       muatPenandatanganAktif(wilObj)
     }
 
@@ -658,7 +988,7 @@ const summaryTotals = computed(() => {
 
 // Simpan Matriks ke API (khusus mode Bulanan)
 async function simpan() {
-  if (!activeLaporan.value || isReadOnly.value || isTriwulanView.value) return
+  if (!activeLaporan.value || isReadOnly.value || isTriwulanView.value) return false
   errorMessage.value = ''
   successMessage.value = ''
   isLoading.value = true
@@ -689,35 +1019,37 @@ async function simpan() {
         return payloadItem
       })
     } else if (isGenericMatrixForm.value) {
-      payloadBaris = props.config.rows.map(r => {
-        const rKey = getRowId(r)
-        const rowVal = rowsData[rKey] || {}
-        if (props.config.toApiRow) {
-          return props.config.toApiRow(r, rowVal)
-        }
-        const payloadItem = {}
-        if (props.config.apiRowKey && r[props.config.apiRowKey] !== undefined) {
-          payloadItem[props.config.apiRowKey] = r[props.config.apiRowKey]
-        } else {
-          payloadItem[rowKeyField.value] = rKey
-        }
-        if (props.config.textField) {
-          const tk = props.config.textField.key
-          const apiTk = props.config.textField.apiKey || tk
-          payloadItem[apiTk] = rowVal[tk] || null
-        } else if (props.config.staticCell) {
-          const tk = props.config.staticCell.key || 'keterangan'
-          const apiTk = props.config.staticCell.apiKey || tk
-          payloadItem[apiTk] = props.config.staticCell.text
-        }
-        props.config.numericFields.forEach(sf => {
-          const rawNum = Number(rowVal[sf.key]) || 0
-          payloadItem[sf.apiKey || sf.key] = sf.decimal
-            ? Math.max(0, Math.round(rawNum * 100) / 100)
-            : Math.max(0, Math.floor(rawNum))
+      payloadBaris = props.config.rows
+        .filter(r => !r.localOnly)
+        .map(r => {
+          const rKey = getRowId(r)
+          const rowVal = rowsData[rKey] || {}
+          if (props.config.toApiRow) {
+            return props.config.toApiRow(r, rowVal)
+          }
+          const payloadItem = {}
+          if (props.config.apiRowKey && r[props.config.apiRowKey] !== undefined) {
+            payloadItem[props.config.apiRowKey] = r[props.config.apiRowKey]
+          } else {
+            payloadItem[rowKeyField.value] = rKey
+          }
+          if (props.config.textField) {
+            const tk = props.config.textField.key
+            const apiTk = props.config.textField.apiKey || tk
+            payloadItem[apiTk] = rowVal[tk] || null
+          } else if (props.config.staticCell) {
+            const tk = props.config.staticCell.key || 'keterangan'
+            const apiTk = props.config.staticCell.apiKey || tk
+            payloadItem[apiTk] = props.config.staticCell.text
+          }
+          props.config.numericFields.forEach(sf => {
+            const rawNum = Number(rowVal[sf.key]) || 0
+            payloadItem[sf.apiKey || sf.key] = sf.decimal
+              ? Math.max(0, Math.round(rawNum * 100) / 100)
+              : Math.max(0, Math.floor(rawNum))
+          })
+          return payloadItem
         })
-        return payloadItem
-      })
     } else {
       payloadBaris = props.config.rows
         .filter(r => !r.isGroup && r.id_jabatan)
@@ -736,6 +1068,23 @@ async function simpan() {
         })
     }
 
+    if (!activeLaporan.value.id_laporan) {
+      const createdDoc = await apiBuatLaporan({
+        id_wilayah: Number(activeLaporan.value.id_wilayah),
+        tahun: Number(activeLaporan.value.tahun),
+        bulan: Number(activeLaporan.value.bulan),
+        tanggal_laporan:
+          tanggalLaporan.value ||
+          defaultEndOfMonthDate(activeLaporan.value.tahun, activeLaporan.value.bulan),
+      })
+      activeLaporan.value = {
+        ...createdDoc,
+        wilayah: createdDoc.wilayah || activeLaporan.value.wilayah,
+        jenis_periode: 'bulanan',
+      }
+      sinkronkanRingkasanLaporan(activeLaporan.value)
+    }
+
     await apiSimpanMatriksModul(activeLaporan.value.id_laporan, props.config.modul || 'k1', payloadBaris)
     if (tanggalLaporan.value !== (activeLaporan.value.tanggal_laporan ? String(activeLaporan.value.tanggal_laporan).slice(0, 10) : '')) {
       await apiUpdateLaporan(activeLaporan.value.id_laporan, { tanggal_laporan: tanggalLaporan.value || null })
@@ -744,13 +1093,22 @@ async function simpan() {
     if (props.config.signatureConfig) {
       simpanPenandatanganAktif(activeLaporan.value.id_wilayah)
     }
+    simpanBarisLokalBulanan(
+      props.config.modul || 'k1',
+      activeLaporan.value.id_wilayah,
+      activeLaporan.value.tahun,
+      activeLaporan.value.bulan
+    )
+    sinkronkanRingkasanLaporan(activeLaporan.value)
     markFormSaved()
     successMessage.value = 'Laporan tersimpan.'
     setTimeout(() => {
       if (successMessage.value === 'Laporan tersimpan.') successMessage.value = ''
     }, 5000)
+    return true
   } catch (err) {
     errorMessage.value = 'Gagal menyimpan: ' + (err.message || err)
+    return false
   } finally {
     isLoading.value = false
   }
@@ -767,6 +1125,7 @@ async function aksiFinalkan() {
       activeLaporan.value.tanggal_laporan = updated.tanggal_laporan
       tanggalLaporan.value = String(updated.tanggal_laporan).slice(0, 10)
     }
+    sinkronkanRingkasanLaporan(activeLaporan.value)
     successMessage.value = 'Laporan telah difinalkan dan dikunci.'
   } catch (err) {
     errorMessage.value = err.message || 'Gagal memfinalkan laporan.'
@@ -782,6 +1141,7 @@ async function aksiBukaKembali() {
   try {
     await apiBukaKembaliLaporan(activeLaporan.value.id_laporan)
     activeLaporan.value.status_laporan = 'draf'
+    sinkronkanRingkasanLaporan(activeLaporan.value)
     successMessage.value = 'Laporan dibuka kembali ke status Draf.'
   } catch (err) {
     errorMessage.value = err.message || 'Gagal membuka kembali laporan.'
@@ -799,6 +1159,8 @@ const confirmModal = reactive({
   danger: false,
   confirmLabel: 'Iya',
   cancelLabel: 'Tidak',
+  showSaveOption: false,
+  saveLabel: 'Simpan',
 })
 
 let pendingUnsavedResolve = null
@@ -820,6 +1182,8 @@ function mintaKonfirmasiPerubahanBelumDisimpan({
     confirmModal.danger = true
     confirmModal.confirmLabel = confirmLabel
     confirmModal.cancelLabel = cancelLabel
+    confirmModal.showSaveOption = !isReadOnly.value && !isTriwulanView.value
+    confirmModal.saveLabel = 'Simpan'
     confirmModal.action = 'unsaved_confirm'
     confirmModal.open = true
   })
@@ -828,6 +1192,8 @@ function mintaKonfirmasiPerubahanBelumDisimpan({
 function mintaKonfirmasiAksi(action) {
   confirmModal.confirmLabel = 'Iya'
   confirmModal.cancelLabel = 'Tidak'
+  confirmModal.showSaveOption = false
+  confirmModal.saveLabel = 'Simpan'
 
   if (action === 'tutup') {
     if (hasUnsavedChanges.value) {
@@ -836,6 +1202,8 @@ function mintaKonfirmasiAksi(action) {
       confirmModal.danger = true
       confirmModal.confirmLabel = 'Ya, Tutup'
       confirmModal.cancelLabel = 'Tetap di Formulir'
+      confirmModal.showSaveOption = !isReadOnly.value && !isTriwulanView.value
+      confirmModal.saveLabel = 'Simpan'
     } else {
       confirmModal.title = 'Konfirmasi Tutup Formulir'
       confirmModal.message = 'Apakah Anda yakin ingin menutup formulir ini?'
@@ -859,6 +1227,8 @@ function mintaKonfirmasiAksi(action) {
       confirmModal.danger = true
       confirmModal.confirmLabel = 'Tetap Finalkan'
       confirmModal.cancelLabel = 'Kembali ke Formulir'
+      confirmModal.showSaveOption = !isReadOnly.value && !isTriwulanView.value
+      confirmModal.saveLabel = 'Simpan & Finalkan'
     } else {
       confirmModal.title = 'Konfirmasi Finalkan Laporan'
       confirmModal.message = 'Apakah Anda yakin ingin memfinalkan laporan ini? Data akan dikunci; pengesahan dilakukan secara manual di luar sistem.'
@@ -877,8 +1247,10 @@ function mintaKonfirmasiAksi(action) {
 }
 
 function batalKonfirmasiAksi() {
+  if (isLoading.value) return
   confirmModal.open = false
   confirmModal.action = null
+  confirmModal.showSaveOption = false
   if (pendingUnsavedResolve) {
     const resolve = pendingUnsavedResolve
     pendingUnsavedResolve = null
@@ -886,10 +1258,43 @@ function batalKonfirmasiAksi() {
   }
 }
 
+async function simpanDanLanjutKonfirmasi() {
+  if (isLoading.value) return
+  const action = confirmModal.action
+  const berhasil = await simpan()
+  confirmModal.open = false
+  confirmModal.action = null
+  confirmModal.showSaveOption = false
+  if (!berhasil) {
+    if (pendingUnsavedResolve) {
+      const resolve = pendingUnsavedResolve
+      pendingUnsavedResolve = null
+      resolve(false)
+    }
+    return
+  }
+
+  if (action === 'unsaved_confirm') {
+    if (pendingUnsavedResolve) {
+      const resolve = pendingUnsavedResolve
+      pendingUnsavedResolve = null
+      resolve(true)
+    }
+    return
+  }
+  if (action === 'tutup') {
+    tutupForm()
+  } else if (action === 'finalkan') {
+    await aksiFinalkan()
+  }
+}
+
 async function lanjutKonfirmasiAksi() {
+  if (isLoading.value) return
   const action = confirmModal.action
   confirmModal.open = false
   confirmModal.action = null
+  confirmModal.showSaveOption = false
   if (action === 'unsaved_confirm') {
     if (pendingUnsavedResolve) {
       const resolve = pendingUnsavedResolve
@@ -931,6 +1336,7 @@ function resetKeNol() {
 
 function tutupForm() {
   clearActiveNumberCell()
+  clearActiveFormContext()
   isFormOpen.value = false
   activeLaporan.value = null
   savedSnapshot.value = ''
@@ -975,7 +1381,12 @@ onBeforeRouteUpdate(async (to, from) => {
 async function muatMaster() {
   errorMessage.value = ''
   try {
-    daftarWilayah.value = await apiGetMasterWilayah()
+    const [wilayahRes, laporanRes] = await Promise.all([
+      apiGetMasterWilayah(),
+      apiGetDaftarLaporan(),
+    ])
+    daftarWilayah.value = wilayahRes
+    daftarLaporanRingkas.value = laporanRes
     if (daftarWilayah.value.length > 0) {
       filter.id_wilayah = daftarWilayah.value[0].id_wilayah
     }
@@ -983,9 +1394,28 @@ async function muatMaster() {
     const q = route.query
     if (q.id_wilayah && q.bulan && q.tahun) {
       filter.id_wilayah = Number(q.id_wilayah)
+      filter.jenis_periode = 'bulanan'
       filter.bulan = Number(q.bulan)
       filter.tahun = Number(q.tahun)
-      bukaFormIsian(true)
+      await router.replace({ path: route.path })
+      await bukaFormIsian(true)
+    } else if (activeFormContext.value) {
+      const ctx = activeFormContext.value
+      filter.id_wilayah = ctx.id_wilayah
+      filter.jenis_periode = ctx.jenis_periode
+      filter.bulan = ctx.bulan
+      filter.triwulan = ctx.triwulan
+      filter.tahun = ctx.tahun
+      await bukaFormIsian(true)
+    } else {
+      const fresh = cariPeriodeBaruBelumTersimpan(
+        filter.id_wilayah,
+        filter.tahun,
+        daftarLaporanRingkas.value,
+      )
+      filter.jenis_periode = 'bulanan'
+      filter.tahun = fresh.tahun
+      filter.bulan = fresh.bulan
     }
   } catch (err) {
     errorMessage.value = 'Gagal memuat data master wilayah: ' + (err.message || err)
@@ -1001,6 +1431,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('keydown', handleKeydown)
+  if (templateFeedbackTimers.kepala_balai) clearTimeout(templateFeedbackTimers.kepala_balai)
+  if (templateFeedbackTimers.pembuat_laporan) clearTimeout(templateFeedbackTimers.pembuat_laporan)
   hasActiveUnsavedChanges.value = false
   if (pendingUnsavedResolve) {
     const resolve = pendingUnsavedResolve
@@ -1116,7 +1548,24 @@ onUnmounted(() => {
       </div>
 
       <!-- Tombol Aksi Buka Form -->
-      <div class="mt-5 flex justify-end">
+      <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <span
+            v-if="!isTriwulanMode && dokumenTerpilihDiFilter"
+            class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-900 border border-slate-400"
+          >
+            <span class="w-2 h-2 rounded-full bg-slate-700"></span>
+            Periode ini sudah tersimpan (No. Dokumen #{{ dokumenTerpilihDiFilter.id_laporan }} - {{ dokumenTerpilihDiFilter.status_laporan === 'final' ? 'Final' : 'Draf' }})
+          </span>
+          <span
+            v-else-if="!isTriwulanMode"
+            class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-50 text-amber-950 border border-amber-400"
+          >
+            <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+            Periode baru (belum tersimpan)
+          </span>
+        </div>
+
         <button
           type="button"
           @click="bukaFormIsian(false)"
@@ -1150,6 +1599,10 @@ onUnmounted(() => {
               <span>No. Dokumen: <strong class="font-mono text-black">#{{ activeLaporan.id_laporan }}</strong></span>
               <span>&bull;</span>
             </template>
+            <template v-else-if="activeLaporan.jenis_periode === 'bulanan'">
+              <span class="text-amber-900 font-black">Dokumen Baru (Belum Disimpan)</span>
+              <span>&bull;</span>
+            </template>
             <span>Triwulan: <strong class="font-mono text-black">TW {{ activeLaporan.triwulan }}</strong></span>
             <template v-if="activeLaporan.jenis_periode === 'triwulan'">
               <span>&bull;</span>
@@ -1163,7 +1616,7 @@ onUnmounted(() => {
         <!-- Badges, Tanggal Laporan & Status (Draf <-> Final) -->
         <div class="flex flex-wrap items-center gap-2">
           <!-- Input Tanggal Laporan (untuk tanda tangan Excel) -->
-          <div v-if="activeLaporan.id_laporan && activeLaporan.jenis_periode === 'bulanan'" class="flex items-center gap-1.5">
+          <div v-if="activeLaporan.jenis_periode === 'bulanan'" class="flex items-center gap-1.5">
             <label for="tgl-laporan-input" class="text-[11px] font-black text-slate-700 whitespace-nowrap">
               Tgl Laporan:
             </label>
@@ -1186,9 +1639,18 @@ onUnmounted(() => {
             Perubahan belum disimpan
           </div>
 
+          <!-- Status Belum Disimpan -->
+          <div
+            v-if="activeLaporan.status_laporan === 'belum_disimpan'"
+            class="px-3 py-1 rounded-full text-xs font-black bg-amber-50 text-amber-950 border-2 border-amber-400 flex items-center gap-1.5"
+          >
+            <span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+            Status: Belum Disimpan
+          </div>
+
           <!-- Status Draf (Abu-abu muda) -->
           <div
-            v-if="activeLaporan.status_laporan === 'draf'"
+            v-else-if="activeLaporan.status_laporan === 'draf'"
             class="px-3 py-1 rounded-full text-xs font-black bg-slate-200 text-slate-900 border-2 border-slate-400 flex items-center gap-1.5"
           >
             <span class="w-2.5 h-2.5 rounded-full bg-slate-700"></span>
@@ -1888,69 +2350,119 @@ onUnmounted(() => {
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <!-- Kepala Balai -->
-          <div class="p-3.5 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5">
-            <div class="text-xs font-black text-slate-800">Kepala Balai</div>
-            <div>
-              <label for="sig-kepala-nama" class="block text-[11px] font-bold text-slate-700 mb-1">
-                Nama Kepala Balai
-              </label>
-              <input
-                id="sig-kepala-nama"
-                type="text"
-                maxlength="120"
-                :disabled="isReadOnly"
-                v-model="signatureForm.nama_kepala_balai"
-                placeholder="Nama lengkap & gelar..."
-                class="w-full bg-white border-2 border-slate-300 text-black font-black rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
-              />
-            </div>
-            <div>
-              <label for="sig-kepala-nip" class="block text-[11px] font-bold text-slate-700 mb-1">
-                NIP Kepala Balai
-              </label>
-              <input
-                id="sig-kepala-nip"
-                type="text"
-                maxlength="50"
-                :disabled="isReadOnly"
-                v-model="signatureForm.nip_kepala_balai"
-                placeholder="Contoh: 19740315 199803 2 007"
-                class="w-full bg-white border-2 border-slate-300 text-black font-mono font-bold rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
-              />
-            </div>
-          </div>
+          <div
+            v-for="card in [
+              {
+                role: 'kepala_balai',
+                title: 'Kepala Balai',
+                templateId: 'sig-kepala-template',
+                namaId: 'sig-kepala-nama',
+                nipId: 'sig-kepala-nip',
+                namaLabel: 'Nama Kepala Balai',
+                nipLabel: 'NIP Kepala Balai',
+                namaKey: 'nama_kepala_balai',
+                nipKey: 'nip_kepala_balai',
+                nipPlaceholder: 'Contoh: 19740315 199803 2 007',
+              },
+              {
+                role: 'pembuat_laporan',
+                title: 'Pembuat Laporan',
+                templateId: 'sig-pembuat-template',
+                namaId: 'sig-pembuat-nama',
+                nipId: 'sig-pembuat-nip',
+                namaLabel: 'Nama Pembuat Laporan',
+                nipLabel: 'NIP Pembuat Laporan',
+                namaKey: 'nama_pembuat_laporan',
+                nipKey: 'nip_pembuat_laporan',
+                nipPlaceholder: 'Contoh: 19780104 200904 1 002',
+              },
+            ]"
+            :key="card.role"
+            class="p-3.5 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5"
+          >
+            <div class="text-xs font-black text-slate-800">{{ card.title }}</div>
 
-          <!-- Pembuat Laporan -->
-          <div class="p-3.5 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5">
-            <div class="text-xs font-black text-slate-800">Pembuat Laporan</div>
             <div>
-              <label for="sig-pembuat-nama" class="block text-[11px] font-bold text-slate-700 mb-1">
-                Nama Pembuat Laporan
+              <label :for="card.templateId" class="block text-[11px] font-bold text-slate-700 mb-1">
+                Template Tersimpan
+              </label>
+              <select
+                :id="card.templateId"
+                :disabled="isReadOnly"
+                :value="selectedTemplateId[card.role]"
+                @change="pilihTemplatePenandatangan(card.role, $event)"
+                class="w-full bg-white border-2 border-slate-300 text-black font-bold rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
+              >
+                <option value="">-- Pilih Template --</option>
+                <option
+                  v-if="activeWilayahInfo && activeWilayahInfo[card.namaKey]"
+                  value="__default__"
+                >
+                  Bawaan Balai: {{ activeWilayahInfo[card.namaKey] }}
+                </option>
+                <option
+                  v-for="tpl in signatoryTemplates[card.role]"
+                  :key="tpl.id"
+                  :value="tpl.id"
+                >
+                  {{ tpl.nama }}{{ tpl.nip ? ` (${tpl.nip})` : '' }}
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label :for="card.namaId" class="block text-[11px] font-bold text-slate-700 mb-1">
+                {{ card.namaLabel }}
               </label>
               <input
-                id="sig-pembuat-nama"
+                :id="card.namaId"
                 type="text"
                 maxlength="120"
                 :disabled="isReadOnly"
-                v-model="signatureForm.nama_pembuat_laporan"
+                v-model="signatureForm[card.namaKey]"
                 placeholder="Nama lengkap & gelar..."
                 class="w-full bg-white border-2 border-slate-300 text-black font-black rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
               />
             </div>
+
             <div>
-              <label for="sig-pembuat-nip" class="block text-[11px] font-bold text-slate-700 mb-1">
-                NIP Pembuat Laporan
+              <label :for="card.nipId" class="block text-[11px] font-bold text-slate-700 mb-1">
+                {{ card.nipLabel }}
               </label>
               <input
-                id="sig-pembuat-nip"
+                :id="card.nipId"
                 type="text"
                 maxlength="50"
                 :disabled="isReadOnly"
-                v-model="signatureForm.nip_pembuat_laporan"
-                placeholder="Contoh: 19780104 200904 1 002"
+                v-model="signatureForm[card.nipKey]"
+                :placeholder="card.nipPlaceholder"
                 class="w-full bg-white border-2 border-slate-300 text-black font-mono font-bold rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-slate-700 disabled:bg-slate-100 disabled:text-slate-700"
               />
+            </div>
+
+            <div v-if="!isReadOnly" class="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                @click="simpanTemplatePenandatangan(card.role)"
+                :disabled="!String(signatureForm[card.namaKey] || '').trim()"
+                class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Simpan Template
+              </button>
+              <button
+                v-if="selectedTemplateId[card.role] && selectedTemplateId[card.role] !== '__default__'"
+                type="button"
+                @click="hapusTemplatePenandatangan(card.role)"
+                class="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-900 border border-red-400 text-[11px] font-black transition cursor-pointer"
+              >
+                Hapus Template
+              </button>
+              <span
+                v-if="templateFeedback[card.role]"
+                class="text-[11px] font-black text-slate-800"
+              >
+                {{ templateFeedback[card.role] }}
+              </span>
             </div>
           </div>
         </div>
@@ -2035,7 +2547,7 @@ onUnmounted(() => {
       aria-labelledby="form-confirm-title"
       class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
     >
-      <div class="bg-white border-2 border-slate-400 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div :class="['bg-white border-2 border-slate-400 rounded-2xl w-full p-6 shadow-2xl space-y-4', confirmModal.showSaveOption ? 'max-w-lg' : 'max-w-md']">
         <div
           :class="[
             'w-12 h-12 rounded-full border-2 flex items-center justify-center',
@@ -2059,25 +2571,43 @@ onUnmounted(() => {
           </p>
         </div>
 
-        <div class="flex items-center justify-end gap-3 pt-2">
+        <div class="flex flex-wrap items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
             @click="batalKonfirmasiAksi"
-            class="px-5 py-2 bg-white hover:bg-slate-100 text-black font-black text-xs sm:text-sm rounded-lg border-2 border-slate-400 transition cursor-pointer"
+            :disabled="isLoading"
+            class="px-4 py-2 bg-white hover:bg-slate-100 text-black font-black text-xs sm:text-sm rounded-lg border-2 border-slate-400 transition cursor-pointer disabled:opacity-50"
           >
             {{ confirmModal.cancelLabel }}
           </button>
           <button
             type="button"
             @click="lanjutKonfirmasiAksi"
+            :disabled="isLoading"
             :class="[
-              'px-5 py-2 text-white font-black text-xs sm:text-sm rounded-lg shadow-xs transition cursor-pointer border-2',
+              'px-4 py-2 text-white font-black text-xs sm:text-sm rounded-lg shadow-xs transition cursor-pointer border-2 disabled:opacity-50',
               confirmModal.danger
                 ? 'bg-red-600 hover:bg-red-500 border-red-800'
                 : 'bg-slate-900 hover:bg-slate-800 border-slate-900'
             ]"
           >
             {{ confirmModal.confirmLabel }}
+          </button>
+          <button
+            v-if="confirmModal.showSaveOption"
+            type="button"
+            @click="simpanDanLanjutKonfirmasi"
+            :disabled="isLoading"
+            class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm rounded-lg shadow-xs border-2 border-slate-900 transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <svg v-if="isLoading" class="animate-spin w-4 h-4 text-white" aria-hidden="true" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+            </svg>
+            <svg v-else class="w-4 h-4 text-white" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/>
+            </svg>
+            <span>{{ isLoading ? 'Menyimpan...' : confirmModal.saveLabel }}</span>
           </button>
         </div>
       </div>

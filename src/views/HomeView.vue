@@ -239,7 +239,7 @@ onMounted(() => {
           Sistem Rekapitulasi Pelaporan Pengawasan Ketenagakerjaan &amp; K3
         </p>
         <h1 class="text-2xl sm:text-3xl font-black text-black tracking-tight mb-5">
-          UPTD Balai Pengawasan Ketenagakerjaan Wilayah I Kalimantan Selatan
+          UPTD Balai Pengawasan Ketenagakerjaan Daerah Wilayah I Kalimantan Selatan
         </h1>
         <div class="flex flex-wrap gap-3">
           <router-link

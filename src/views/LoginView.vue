@@ -60,7 +60,7 @@ async function handleLogin() {
               Laporan Pengawasan
             </h1>
             <p class="text-xs font-bold text-slate-600 mt-0.5">
-              UPTD Balai Pengawasan Ketenagakerjaan Wilayah I Kalimantan Selatan
+              UPTD Balai Pengawasan Ketenagakerjaan Daerah Wilayah I Kalimantan Selatan
             </p>
             <p class="text-[11px] font-semibold text-slate-500">
               Dinas Tenaga Kerja dan Transmigrasi Prov. Kalimantan Selatan
@@ -143,7 +143,7 @@ async function handleLogin() {
     </div>
 
     <p class="mt-5 text-[11px] text-slate-500 font-bold text-center">
-      &copy; 2026 UPTD Balai Pengawasan Ketenagakerjaan Wilayah I Kalimantan Selatan
+      &copy; 2026 UPTD Balai Pengawasan Ketenagakerjaan Daerah Wilayah I Kalimantan Selatan
     </p>
   </div>
 </template>
